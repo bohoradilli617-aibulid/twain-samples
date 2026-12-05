@@ -1109,6 +1109,14 @@ EsclUserSettings CEsclClient::loadSettings()
           {
             upsertScanner(settings, std::string(), cfg["escl_url"].get<std::string>());
           }
+          if (cfg.contains("save_folder") && cfg["save_folder"].is_string())
+          {
+            std::string sf = trimString(cfg["save_folder"].get<std::string>());
+            if (!sf.empty())
+            {
+              settings.saveFolder = sf;
+            }
+          }
         }
       }
       catch (...)
@@ -1148,6 +1156,44 @@ EsclUserSettings CEsclClient::loadSettings()
           if (cfg.contains("auto_send") && cfg["auto_send"].is_boolean())
           {
             settings.autoSend = cfg["auto_send"].get<bool>();
+          }
+          if (cfg.contains("save_folder") && cfg["save_folder"].is_string())
+          {
+            settings.saveFolder = trimString(cfg["save_folder"].get<std::string>());
+          }
+          if (cfg.contains("save_format"))
+          {
+            if (cfg["save_format"].is_string())
+            {
+              std::string fmt = toLowerAscii(trimString(cfg["save_format"].get<std::string>()));
+              if (fmt == "png")      settings.saveFormat = SAVE_FMT_PNG;
+              else if (fmt == "pdf") settings.saveFormat = SAVE_FMT_PDF;
+              else                   settings.saveFormat = SAVE_FMT_JPG;
+            }
+            else if (cfg["save_format"].is_number_integer())
+            {
+              int fmt = cfg["save_format"].get<int>();
+              if (fmt >= SAVE_FMT_JPG && fmt <= SAVE_FMT_PDF)
+              {
+                settings.saveFormat = fmt;
+              }
+            }
+          }
+          if (cfg.contains("save_mode"))
+          {
+            if (cfg["save_mode"].is_string())
+            {
+              std::string mode = toLowerAscii(trimString(cfg["save_mode"].get<std::string>()));
+              settings.saveMode = (mode == "double") ? SAVE_MODE_DOUBLE : SAVE_MODE_SINGLE;
+            }
+            else if (cfg["save_mode"].is_number_integer())
+            {
+              int mode = cfg["save_mode"].get<int>();
+              if (mode >= SAVE_MODE_SINGLE && mode <= SAVE_MODE_DOUBLE)
+              {
+                settings.saveMode = mode;
+              }
+            }
           }
           if (cfg.contains("scanners") && cfg["scanners"].is_array())
           {
@@ -1190,6 +1236,11 @@ void CEsclClient::saveSettings(const EsclUserSettings& settings)
     cfg["last_source"] = settings.lastSource;
     cfg["last_paper"]  = settings.lastPaper;
     cfg["auto_send"]   = settings.autoSend;
+    cfg["save_folder"] = settings.saveFolder;
+    cfg["save_format"] = (settings.saveFormat == SAVE_FMT_PNG) ? "png"
+                       : (settings.saveFormat == SAVE_FMT_PDF) ? "pdf"
+                       : "jpg";
+    cfg["save_mode"]   = (settings.saveMode == SAVE_MODE_DOUBLE) ? "double" : "single";
 
     json arr = json::array();
     for (size_t i = 0; i < settings.scanners.size(); ++i)

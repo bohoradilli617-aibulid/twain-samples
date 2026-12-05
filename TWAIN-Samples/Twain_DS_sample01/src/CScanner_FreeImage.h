@@ -108,6 +108,7 @@ public:
   bool isForceUIEnabled();
 
   static int getFilePageCount(const std::wstring& filePath, bool& outIsPdf, bool& outIsMultiTiff);
+  static FIBITMAP* loadPageToDIB(const ScanPageItem& item, float dpiX, float dpiY);
 
 protected:
   short getDocumentCount() const;

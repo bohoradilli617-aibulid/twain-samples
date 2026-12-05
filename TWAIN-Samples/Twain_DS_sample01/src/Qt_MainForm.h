@@ -45,6 +45,12 @@ protected slots:
   void on_pComboBox_MultiPageMode_currentIndexChanged(int _nIndex);
   void on_pLineEdit_PageRange_textChanged(const QString &text);
 
+  // Save scanned image(s) controls
+  void on_pPushButton_SaveFolder_clicked(bool _bChecked = false);
+  void on_pComboBox_SaveFormat_currentIndexChanged(int _nIndex);
+  void on_pComboBox_SaveMode_currentIndexChanged(int _nIndex);
+  void on_pPushButton_SaveFiles_clicked(bool _bChecked = false);
+
   // Bottom buttons
   void on_pPushButton_Scan_clicked(bool _bChecked = false);
   void on_pPushButton_Cancel_clicked(bool _bChecked = false);
@@ -75,6 +81,8 @@ private:
   void PopulateModalControls(void);
   void InitEsclControls(void);
   void RefreshEsclCombo(void);
+  void UpdateSaveFolderUi(void);
+  bool PickSaveFolder(void);
   std::string GetSelectedEsclTarget(void) const;
   void SetEsclScanningUiState(bool scanning);
   void StopEsclWorker(void);

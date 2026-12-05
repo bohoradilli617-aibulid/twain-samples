@@ -458,6 +458,34 @@ int CScanner_FreeImage::getFilePageCount(const std::wstring& filePath, bool& out
 }
 
 //////////////////////////////////////////////////////////////////////////////
+FIBITMAP* CScanner_FreeImage::loadPageToDIB(const ScanPageItem& item, float dpiX, float dpiY)
+{
+  if (item.isPdf)
+  {
+    return CPdfRenderer::instance().renderPageToDIB(item.filePath, item.pageIndex, dpiX, dpiY);
+  }
+#ifdef _WIN32
+  if (item.isMultiTiff)
+  {
+    return loadMultiTiffPageU(item.filePath, item.pageIndex);
+  }
+  FREE_IMAGE_FORMAT fif = FreeImage_GetFileTypeU(item.filePath.c_str(), 0);
+  if (fif == FIF_UNKNOWN)
+  {
+    fif = FreeImage_GetFIFFromFilenameU(item.filePath.c_str());
+  }
+  if (fif != FIF_UNKNOWN)
+  {
+    return FreeImage_LoadU(fif, item.filePath.c_str(), 0);
+  }
+#else
+  (void)dpiX;
+  (void)dpiY;
+#endif
+  return NULL;
+}
+
+//////////////////////////////////////////////////////////////////////////////
 SFreeImage CScanner_FreeImage::getSetting() const
 {
   return (SFreeImage)(*this);

@@ -23,6 +23,19 @@ enum EsclPaperSize
   ESCL_PAPER_MAX_GLASS = 3
 };
 
+enum SaveImageFormat
+{
+  SAVE_FMT_JPG = 0,
+  SAVE_FMT_PNG = 1,
+  SAVE_FMT_PDF = 2
+};
+
+enum SavePageMode
+{
+  SAVE_MODE_SINGLE = 0,
+  SAVE_MODE_DOUBLE = 1
+};
+
 struct EsclScannerEntry
 {
   std::string name;
@@ -32,14 +45,19 @@ struct EsclScannerEntry
 struct EsclUserSettings
 {
   std::vector<EsclScannerEntry> scanners;
-  int  lastSource;
-  int  lastPaper;
-  bool autoSend;
+  int         lastSource;
+  int         lastPaper;
+  bool        autoSend;
+  std::string saveFolder;
+  int         saveFormat;
+  int         saveMode;
 
   EsclUserSettings()
     : lastSource(ESCL_SOURCE_PLATEN)
     , lastPaper(ESCL_PAPER_A4)
     , autoSend(true)
+    , saveFormat(SAVE_FMT_JPG)
+    , saveMode(SAVE_MODE_SINGLE)
   {
   }
 };

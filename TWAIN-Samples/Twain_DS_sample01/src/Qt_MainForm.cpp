@@ -9,12 +9,24 @@
 #include <QShowEvent>
 #include <QStringList>
 #include <QTimer>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMarginsF>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
+#include <QtGui/QPageLayout>
+#include <QtGui/QPageSize>
+#include <QtGui/QPainter>
+#include <QtGui/QPdfWriter>
 #include <QtGui/QScreen>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidgetItem>
 #include <QtWidgets/QMessageBox>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <set>
 
@@ -36,6 +48,293 @@ namespace
     size_t pos = path.find_last_of(L"\\/");
     std::wstring name = (pos == std::wstring::npos) ? path : path.substr(pos + 1);
     return QString::fromStdWString(name);
+  }
+
+  QImage fibitmapToQImage(FIBITMAP* srcDib)
+  {
+    if (!srcDib)
+    {
+      return QImage();
+    }
+
+    FIBITMAP* dib24 = srcDib;
+    bool ownsDib24 = false;
+    unsigned int bpp = FreeImage_GetBPP(srcDib);
+    if (bpp == 32)
+    {
+      RGBQUAD white = { 255, 255, 255, 0 };
+      FIBITMAP* comp = FreeImage_Composite(srcDib, FALSE, &white);
+      if (comp)
+      {
+        dib24 = FreeImage_ConvertTo24Bits(comp);
+        FreeImage_Unload(comp);
+        ownsDib24 = true;
+      }
+      else
+      {
+        dib24 = FreeImage_ConvertTo24Bits(srcDib);
+        ownsDib24 = true;
+      }
+    }
+    else if (bpp != 24)
+    {
+      dib24 = FreeImage_ConvertTo24Bits(srcDib);
+      ownsDib24 = true;
+    }
+
+    if (!dib24)
+    {
+      return QImage();
+    }
+
+    int w = (int)FreeImage_GetWidth(dib24);
+    int h = (int)FreeImage_GetHeight(dib24);
+    if (w <= 0 || h <= 0)
+    {
+      if (ownsDib24) FreeImage_Unload(dib24);
+      return QImage();
+    }
+
+    QImage img(w, h, QImage::Format_RGB888);
+    if (!img.isNull())
+    {
+      for (int y = 0; y < h; ++y)
+      {
+        // FreeImage 24-bit DIB on Windows is bottom-up BGR
+        const BYTE* srcLine = FreeImage_GetScanLine(dib24, h - 1 - y);
+        uchar* dstLine = img.scanLine(y);
+        for (int x = 0; x < w; ++x)
+        {
+          dstLine[x * 3 + 0] = srcLine[x * 3 + 2];
+          dstLine[x * 3 + 1] = srcLine[x * 3 + 1];
+          dstLine[x * 3 + 2] = srcLine[x * 3 + 0];
+        }
+      }
+
+      unsigned int dpmX = FreeImage_GetDotsPerMeterX(dib24);
+      unsigned int dpmY = FreeImage_GetDotsPerMeterY(dib24);
+      if (dpmX > 0) img.setDotsPerMeterX((int)dpmX);
+      if (dpmY > 0) img.setDotsPerMeterY((int)dpmY);
+    }
+
+    if (ownsDib24)
+    {
+      FreeImage_Unload(dib24);
+    }
+    return img;
+  }
+
+  QImage loadScanPageToQImage(const ScanPageItem& item, float dpi)
+  {
+    FIBITMAP* dib = CScanner_FreeImage::loadPageToDIB(item, dpi, dpi);
+    if (dib)
+    {
+      QImage img = fibitmapToQImage(dib);
+      FreeImage_Unload(dib);
+      if (!img.isNull())
+      {
+        return img;
+      }
+    }
+
+    if (!item.isPdf && !item.isMultiTiff)
+    {
+      QImage direct(QString::fromStdWString(item.filePath));
+      if (!direct.isNull())
+      {
+        return direct.convertToFormat(QImage::Format_RGB888);
+      }
+    }
+
+    return QImage();
+  }
+
+  QImage combineImagesVertically(const std::vector<QImage>& images)
+  {
+    if (images.empty())
+    {
+      return QImage();
+    }
+    if (images.size() == 1)
+    {
+      return images[0];
+    }
+
+    int maxW = 0;
+    long long sumH = 0;
+    for (size_t i = 0; i < images.size(); ++i)
+    {
+      maxW = (std::max)(maxW, images[i].width());
+      sumH += images[i].height();
+    }
+    if (maxW <= 0 || sumH <= 0)
+    {
+      return QImage();
+    }
+
+    int pad = (std::max)(8, (int)std::floor((double)maxW * 0.04 + 0.5));
+    int gap = pad;
+    long long rawW = (long long)maxW + (long long)pad * 2;
+    long long rawH = sumH + (long long)pad * 2 + (long long)gap * (long long)(images.size() - 1);
+
+    // Keep combined bitmap safe inside 32-bit x86 address space
+    const double kMaxCombinedDim = 10000.0;
+    double scale = 1.0;
+    if ((double)rawW > kMaxCombinedDim || (double)rawH > kMaxCombinedDim)
+    {
+      double maxDim = (double)((rawW > rawH) ? rawW : rawH);
+      scale = kMaxCombinedDim / maxDim;
+    }
+
+    int outW = (std::max)(1, (int)std::floor((double)rawW * scale + 0.5));
+    int outH = (std::max)(1, (int)std::floor((double)rawH * scale + 0.5));
+
+    QImage combined(outW, outH, QImage::Format_RGB888);
+    if (combined.isNull())
+    {
+      return QImage();
+    }
+    combined.fill(Qt::white);
+
+    QPainter painter(&combined);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    double curY = (double)pad * scale;
+    for (size_t i = 0; i < images.size(); ++i)
+    {
+      double drawW = (double)images[i].width() * scale;
+      double drawH = (double)images[i].height() * scale;
+      double drawX = ((double)outW - drawW) * 0.5;
+      painter.drawImage(QRectF(drawX, curY, drawW, drawH), images[i]);
+      curY += drawH + (double)gap * scale;
+    }
+    painter.end();
+
+    if (images[0].dotsPerMeterX() > 0)
+    {
+      combined.setDotsPerMeterX((int)std::floor(images[0].dotsPerMeterX() * scale + 0.5));
+    }
+    if (images[0].dotsPerMeterY() > 0)
+    {
+      combined.setDotsPerMeterY((int)std::floor(images[0].dotsPerMeterY() * scale + 0.5));
+    }
+    return combined;
+  }
+
+  bool saveQImageToFile(const QImage& img, const QString& filePath, SaveImageFormat fmt)
+  {
+    if (img.isNull())
+    {
+      return false;
+    }
+
+    const char* qtFmt = (fmt == SAVE_FMT_PNG) ? "PNG" : "JPG";
+    int quality = (fmt == SAVE_FMT_PNG) ? -1 : 92;
+    if (img.save(filePath, qtFmt, quality))
+    {
+      return true;
+    }
+
+#ifdef _WIN32
+    // Fallback to FreeImage if Qt imageformat plugin is unavailable
+    QImage rgb = (img.format() == QImage::Format_RGB888)
+      ? img
+      : img.convertToFormat(QImage::Format_RGB888);
+    int w = rgb.width();
+    int h = rgb.height();
+    FIBITMAP* dib = FreeImage_Allocate(w, h, 24);
+    if (!dib)
+    {
+      return false;
+    }
+    for (int y = 0; y < h; ++y)
+    {
+      const uchar* srcLine = rgb.constScanLine(y);
+      BYTE* dstLine = FreeImage_GetScanLine(dib, h - 1 - y);
+      for (int x = 0; x < w; ++x)
+      {
+        dstLine[x * 3 + 0] = srcLine[x * 3 + 2];
+        dstLine[x * 3 + 1] = srcLine[x * 3 + 1];
+        dstLine[x * 3 + 2] = srcLine[x * 3 + 0];
+      }
+    }
+    if (rgb.dotsPerMeterX() > 0) FreeImage_SetDotsPerMeterX(dib, (unsigned)rgb.dotsPerMeterX());
+    if (rgb.dotsPerMeterY() > 0) FreeImage_SetDotsPerMeterY(dib, (unsigned)rgb.dotsPerMeterY());
+
+    FREE_IMAGE_FORMAT fif = (fmt == SAVE_FMT_PNG) ? FIF_PNG : FIF_JPEG;
+    BOOL ok = FreeImage_SaveU(fif, dib, filePath.toStdWString().c_str(), 0);
+    FreeImage_Unload(dib);
+    return (ok != FALSE);
+#else
+    return false;
+#endif
+  }
+
+  bool saveImagesToPdf(const std::vector<QImage>& pages, const QString& filePath, int dpi)
+  {
+    if (pages.empty())
+    {
+      return false;
+    }
+
+    QPdfWriter writer(filePath);
+    writer.setPageSize(QPageSize(QPageSize::A4));
+    writer.setPageMargins(QMarginsF(10.0, 10.0, 10.0, 10.0), QPageLayout::Millimeter);
+    int pdfDpi = (dpi >= 100 && dpi <= 300) ? dpi : 200;
+    writer.setResolution(pdfDpi);
+
+    QPainter painter;
+    if (!painter.begin(&writer))
+    {
+      return false;
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+      if (i > 0 && !writer.newPage())
+      {
+        painter.end();
+        return false;
+      }
+
+      const QImage& img = pages[i];
+      if (img.isNull() || img.width() <= 0 || img.height() <= 0)
+      {
+        continue;
+      }
+
+      QSizeF pageSize((double)writer.width(), (double)writer.height());
+      QSizeF scaled = QSizeF((double)img.width(), (double)img.height()).scaled(pageSize, Qt::KeepAspectRatio);
+      QRectF target(
+        (pageSize.width() - scaled.width()) * 0.5,
+        (pageSize.height() - scaled.height()) * 0.5,
+        scaled.width(),
+        scaled.height());
+      painter.drawImage(target, img);
+    }
+
+    painter.end();
+    QFileInfo info(filePath);
+    return info.exists() && info.size() > 0;
+  }
+
+  QString makeUniqueFilePath(const QDir& dir, const QString& baseName, const QString& ext)
+  {
+    QString candidate = dir.filePath(baseName + "." + ext);
+    if (!QFileInfo::exists(candidate))
+    {
+      return candidate;
+    }
+    for (int n = 2; n < 1000; ++n)
+    {
+      candidate = dir.filePath(QString("%1_%2.%3").arg(baseName).arg(n).arg(ext));
+      if (!QFileInfo::exists(candidate))
+      {
+        return candidate;
+      }
+    }
+    return candidate;
   }
 
 #ifdef _WIN32
@@ -409,6 +708,7 @@ void MainForm::UpdateQueueSummary()
   ui->pPushButton_MoveDown->setEnabled(hasFiles && allowEdit);
   ui->pPushButton_RemoveFile->setEnabled(hasFiles && allowEdit);
   ui->pPushButton_ClearFiles->setEnabled(hasFiles && allowEdit);
+  ui->pPushButton_SaveFiles->setEnabled(hasFiles && allowEdit && !(m_pUI && m_pUI->m_bSetup));
 
   if (m_bEsclScanning)
   {
@@ -474,12 +774,69 @@ void MainForm::InitEsclControls()
   ui->pComboBox_EsclPaper->setCurrentIndex(paperIdx);
   ui->pCheckBox_EsclAutoSend->setChecked(m_esclSettings.autoSend);
 
+  int saveFmtIdx = m_esclSettings.saveFormat;
+  if (saveFmtIdx < 0 || saveFmtIdx >= ui->pComboBox_SaveFormat->count())
+  {
+    saveFmtIdx = SAVE_FMT_JPG;
+  }
+  ui->pComboBox_SaveFormat->setCurrentIndex(saveFmtIdx);
+
+  int saveModeIdx = m_esclSettings.saveMode;
+  if (saveModeIdx < 0 || saveModeIdx >= ui->pComboBox_SaveMode->count())
+  {
+    saveModeIdx = SAVE_MODE_SINGLE;
+  }
+  ui->pComboBox_SaveMode->setCurrentIndex(saveModeIdx);
+  UpdateSaveFolderUi();
+
   if (m_pUI && m_pUI->m_bSetup)
   {
     ui->pGroupBox_Escl->setEnabled(false);
+    ui->pGroupBox_Save->setEnabled(false);
   }
 
   m_bEsclInitializing = false;
+}
+
+void MainForm::UpdateSaveFolderUi()
+{
+  QString folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  ui->pLineEdit_SaveFolder->setText(folder);
+  ui->pLineEdit_SaveFolder->setToolTip(folder.isEmpty() ? QString("No folder selected") : folder);
+}
+
+bool MainForm::PickSaveFolder()
+{
+  QString startDir = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  if (startDir.isEmpty() || !QDir(startDir).exists())
+  {
+    if (!s_lastPickerDir.empty())
+    {
+      startDir = QString::fromStdWString(s_lastPickerDir);
+    }
+    else
+    {
+      startDir = QDir::homePath();
+    }
+  }
+
+  QString chosen = QFileDialog::getExistingDirectory(
+    this,
+    "Select Folder to Save Scanned Files",
+    startDir,
+    QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+  BringDialogToFront();
+
+  if (chosen.isEmpty())
+  {
+    return false;
+  }
+
+  chosen = QDir::toNativeSeparators(chosen);
+  m_esclSettings.saveFolder = chosen.toUtf8().constData();
+  CEsclClient::saveSettings(m_esclSettings);
+  UpdateSaveFolderUi();
+  return true;
 }
 
 void MainForm::RefreshEsclCombo()
@@ -557,6 +914,7 @@ void MainForm::SetEsclScanningUiState(bool scanning)
   ui->pCheckBox_EsclAutoSend->setEnabled(enabled);
   ui->pPushButton_EsclScan->setEnabled(enabled);
   ui->pGroupBox_ScanSettings->setEnabled(enabled);
+  ui->pGroupBox_Save->setEnabled(enabled && !(m_pUI && m_pUI->m_bSetup));
   ui->pPushButton_Scan->setEnabled(enabled);
 
   ui->pPushButton_EsclScan->setText(scanning ? "Scanning..." : "Scan from Network");
@@ -839,6 +1197,240 @@ void MainForm::on_pLineEdit_PageRange_textChanged(const QString &text)
 {
   (void)text;
   UpdateQueueSummary();
+}
+
+void MainForm::on_pPushButton_SaveFolder_clicked(bool _bChecked)
+{
+  (void)_bChecked;
+  if (m_bEsclScanning)
+  {
+    return;
+  }
+  if (PickSaveFolder())
+  {
+    ui->pLabel_QueueSummary->setText(
+      QString("Save folder set: %1").arg(QString::fromUtf8(m_esclSettings.saveFolder.c_str())));
+  }
+}
+
+void MainForm::on_pComboBox_SaveFormat_currentIndexChanged(int _nIndex)
+{
+  if (m_bEsclInitializing || _nIndex < SAVE_FMT_JPG || _nIndex > SAVE_FMT_PDF)
+  {
+    return;
+  }
+  m_esclSettings.saveFormat = _nIndex;
+  CEsclClient::saveSettings(m_esclSettings);
+}
+
+void MainForm::on_pComboBox_SaveMode_currentIndexChanged(int _nIndex)
+{
+  if (m_bEsclInitializing || _nIndex < SAVE_MODE_SINGLE || _nIndex > SAVE_MODE_DOUBLE)
+  {
+    return;
+  }
+  m_esclSettings.saveMode = _nIndex;
+  CEsclClient::saveSettings(m_esclSettings);
+}
+
+void MainForm::on_pPushButton_SaveFiles_clicked(bool _bChecked)
+{
+  (void)_bChecked;
+  if (m_bEsclScanning)
+  {
+    return;
+  }
+
+  std::vector<ScanPageItem> queuedPages;
+  QString err;
+  if (!BuildQueuedPages(queuedPages, err))
+  {
+    QMessageBox::warning(this, "Virtual Scanner", err);
+    return;
+  }
+
+  QString folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  if (folder.isEmpty())
+  {
+    if (!PickSaveFolder())
+    {
+      return;
+    }
+    folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  }
+
+  QDir outDir(folder);
+  if (!outDir.exists() && !outDir.mkpath("."))
+  {
+    QMessageBox::warning(this, "Virtual Scanner",
+                         QString("Could not access or create save folder:\n%1").arg(folder));
+    if (!PickSaveFolder())
+    {
+      return;
+    }
+    folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+    outDir = QDir(folder);
+    if (!outDir.exists() && !outDir.mkpath("."))
+    {
+      QMessageBox::warning(this, "Virtual Scanner",
+                           QString("Could not access or create save folder:\n%1").arg(folder));
+      return;
+    }
+  }
+
+  SaveImageFormat fmt = (SaveImageFormat)ui->pComboBox_SaveFormat->currentIndex();
+  SavePageMode mode = (SavePageMode)ui->pComboBox_SaveMode->currentIndex();
+  int dpi = (ui->pComboBox_Resolution->currentIndex() >= 0)
+    ? ui->pComboBox_Resolution->currentData().toInt()
+    : 200;
+  if (dpi < 100) dpi = 200;
+
+  setCursor(Qt::WaitCursor);
+  ui->pPushButton_SaveFiles->setEnabled(false);
+
+  QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
+  QString basePrefix = "scan_" + stamp;
+  QStringList savedNames;
+  QString saveError;
+
+  // Lossless fast-path: copying a single unmodified PDF when no combining is requested
+  bool canCopyPdfDirect = false;
+  if (fmt == SAVE_FMT_PDF &&
+      m_files.size() == 1 &&
+      m_files[0].isPdf &&
+      queuedPages.size() == (size_t)m_files[0].pageCount &&
+      (mode == SAVE_MODE_DOUBLE || m_files[0].pageCount == 1))
+  {
+    canCopyPdfDirect = true;
+    for (size_t i = 0; i < queuedPages.size(); ++i)
+    {
+      if (queuedPages[i].filePath != m_files[0].filePath || queuedPages[i].pageIndex != (int)i)
+      {
+        canCopyPdfDirect = false;
+        break;
+      }
+    }
+  }
+
+  if (canCopyPdfDirect)
+  {
+    QString outPath = makeUniqueFilePath(outDir, basePrefix, "pdf");
+    if (QFile::copy(QString::fromStdWString(m_files[0].filePath), outPath))
+    {
+      savedNames << QFileInfo(outPath).fileName();
+    }
+    else
+    {
+      saveError = QString("Failed to copy PDF to:\n%1").arg(outPath);
+    }
+  }
+  else
+  {
+    std::vector<QImage> renderedPages;
+    renderedPages.reserve(queuedPages.size());
+    for (size_t i = 0; i < queuedPages.size(); ++i)
+    {
+      QImage img = loadScanPageToQImage(queuedPages[i], (float)dpi);
+      if (img.isNull())
+      {
+        saveError = QString("Failed to load page %1 (%2) for saving.")
+          .arg((int)i + 1)
+          .arg(baseFileName(queuedPages[i].filePath));
+        break;
+      }
+      renderedPages.push_back(img);
+    }
+
+    if (saveError.isEmpty() && !renderedPages.empty())
+    {
+      if (fmt == SAVE_FMT_PDF)
+      {
+        std::vector<QImage> pdfPages;
+        if (mode == SAVE_MODE_SINGLE && renderedPages.size() > 1)
+        {
+          QImage combined = combineImagesVertically(renderedPages);
+          if (combined.isNull())
+          {
+            saveError = "Failed to combine pages into a single PDF page.";
+          }
+          else
+          {
+            pdfPages.push_back(combined);
+          }
+        }
+        else
+        {
+          pdfPages = renderedPages;
+        }
+
+        if (saveError.isEmpty())
+        {
+          QString outPath = makeUniqueFilePath(outDir, basePrefix, "pdf");
+          if (saveImagesToPdf(pdfPages, outPath, dpi))
+          {
+            savedNames << QFileInfo(outPath).fileName();
+          }
+          else
+          {
+            saveError = QString("Failed to write PDF file:\n%1").arg(outPath);
+          }
+        }
+      }
+      else
+      {
+        QString ext = (fmt == SAVE_FMT_PNG) ? "png" : "jpg";
+        if (mode == SAVE_MODE_SINGLE && renderedPages.size() > 1)
+        {
+          QImage combined = combineImagesVertically(renderedPages);
+          if (combined.isNull())
+          {
+            saveError = "Failed to combine pages into a single image.";
+          }
+          else
+          {
+            QString outPath = makeUniqueFilePath(outDir, basePrefix, ext);
+            if (saveQImageToFile(combined, outPath, fmt))
+            {
+              savedNames << QFileInfo(outPath).fileName();
+            }
+            else
+            {
+              saveError = QString("Failed to save image:\n%1").arg(outPath);
+            }
+          }
+        }
+        else
+        {
+          for (size_t i = 0; i < renderedPages.size(); ++i)
+          {
+            QString nameBase = (renderedPages.size() == 1)
+              ? basePrefix
+              : QString("%1_p%2").arg(basePrefix).arg((int)i + 1);
+            QString outPath = makeUniqueFilePath(outDir, nameBase, ext);
+            if (!saveQImageToFile(renderedPages[i], outPath, fmt))
+            {
+              saveError = QString("Failed to save image:\n%1").arg(outPath);
+              break;
+            }
+            savedNames << QFileInfo(outPath).fileName();
+          }
+        }
+      }
+    }
+  }
+
+  unsetCursor();
+  ui->pPushButton_SaveFiles->setEnabled(!m_files.empty() && !m_bEsclScanning && !(m_pUI && m_pUI->m_bSetup));
+
+  if (!saveError.isEmpty())
+  {
+    QMessageBox::warning(this, "Virtual Scanner", saveError);
+    BringDialogToFront();
+    return;
+  }
+
+  ui->pLabel_QueueSummary->setText(
+    QString("Saved %1 to %2").arg(savedNames.join(", "), folder));
 }
 
 void MainForm::on_pPushButton_Scan_clicked(bool _bChecked)
