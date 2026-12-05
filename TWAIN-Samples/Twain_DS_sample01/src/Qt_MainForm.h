@@ -28,6 +28,7 @@ public:
 protected slots:
   // File queue buttons
   void on_pPushButton_AddFiles_clicked(bool _bChecked = false);
+  void on_pPushButton_LoadLatest_clicked(bool _bChecked = false);
   void on_pPushButton_MoveUp_clicked(bool _bChecked = false);
   void on_pPushButton_MoveDown_clicked(bool _bChecked = false);
   void on_pPushButton_RemoveFile_clicked(bool _bChecked = false);
@@ -50,6 +51,8 @@ protected slots:
   void on_pComboBox_SaveFormat_currentIndexChanged(int _nIndex);
   void on_pComboBox_SaveMode_currentIndexChanged(int _nIndex);
   void on_pPushButton_SaveFiles_clicked(bool _bChecked = false);
+  void on_pCheckBox_AutoLoadLatest_toggled(bool _bChecked);
+  void on_pCheckBox_AutoSaveScans_toggled(bool _bChecked);
 
   // Bottom buttons
   void on_pPushButton_Scan_clicked(bool _bChecked = false);
@@ -83,6 +86,8 @@ private:
   void RefreshEsclCombo(void);
   void UpdateSaveFolderUi(void);
   bool PickSaveFolder(void);
+  bool LoadLatestFromSaveFolder(bool silent);
+  bool SaveQueuedScans(bool silent);
   std::string GetSelectedEsclTarget(void) const;
   void SetEsclScanningUiState(bool scanning);
   void StopEsclWorker(void);

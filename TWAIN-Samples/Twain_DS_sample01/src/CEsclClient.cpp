@@ -1117,6 +1117,14 @@ EsclUserSettings CEsclClient::loadSettings()
               settings.saveFolder = sf;
             }
           }
+          else if (cfg.contains("folder") && cfg["folder"].is_string())
+          {
+            std::string sf = trimString(cfg["folder"].get<std::string>());
+            if (!sf.empty())
+            {
+              settings.saveFolder = sf;
+            }
+          }
         }
       }
       catch (...)
@@ -1159,7 +1167,19 @@ EsclUserSettings CEsclClient::loadSettings()
           }
           if (cfg.contains("save_folder") && cfg["save_folder"].is_string())
           {
-            settings.saveFolder = trimString(cfg["save_folder"].get<std::string>());
+            std::string sf = trimString(cfg["save_folder"].get<std::string>());
+            if (!sf.empty())
+            {
+              settings.saveFolder = sf;
+            }
+          }
+          if (cfg.contains("auto_load_latest") && cfg["auto_load_latest"].is_boolean())
+          {
+            settings.autoLoadLatest = cfg["auto_load_latest"].get<bool>();
+          }
+          if (cfg.contains("auto_save_scans") && cfg["auto_save_scans"].is_boolean())
+          {
+            settings.autoSaveScans = cfg["auto_save_scans"].get<bool>();
           }
           if (cfg.contains("save_format"))
           {
@@ -1240,7 +1260,9 @@ void CEsclClient::saveSettings(const EsclUserSettings& settings)
     cfg["save_format"] = (settings.saveFormat == SAVE_FMT_PNG) ? "png"
                        : (settings.saveFormat == SAVE_FMT_PDF) ? "pdf"
                        : "jpg";
-    cfg["save_mode"]   = (settings.saveMode == SAVE_MODE_DOUBLE) ? "double" : "single";
+    cfg["save_mode"]        = (settings.saveMode == SAVE_MODE_DOUBLE) ? "double" : "single";
+    cfg["auto_load_latest"] = settings.autoLoadLatest;
+    cfg["auto_save_scans"]  = settings.autoSaveScans;
 
     json arr = json::array();
     for (size_t i = 0; i < settings.scanners.size(); ++i)

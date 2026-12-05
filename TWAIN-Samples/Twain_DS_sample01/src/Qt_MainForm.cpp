@@ -1,6 +1,7 @@
 #include "Qt_MainForm.h"
 #include "ui_MainForm.h"
 #include "CPdfRenderer.h"
+#include "json.hpp"
 
 #include <QCloseEvent>
 #include <QCursor>
@@ -335,6 +336,102 @@ namespace
       }
     }
     return candidate;
+  }
+
+  bool isSupportedScanExtension(const QString& suffix)
+  {
+    QString s = suffix.toLower();
+    return (s == "pdf" || s == "jpg" || s == "jpeg" || s == "png" ||
+            s == "bmp" || s == "tif" || s == "tiff");
+  }
+
+  void writeLatestScanManifest(const QDir& dir, const QStringList& fileNames)
+  {
+    if (fileNames.isEmpty())
+    {
+      return;
+    }
+    try
+    {
+      nlohmann::json meta;
+      nlohmann::json arr = nlohmann::json::array();
+      for (int i = 0; i < fileNames.size(); ++i)
+      {
+        arr.push_back(fileNames[i].toUtf8().constData());
+      }
+      meta["files"] = arr;
+      meta["updated_ms"] = QDateTime::currentMSecsSinceEpoch();
+
+      std::string payload = meta.dump(2);
+      QFile f(dir.filePath("latest_scan.json"));
+      if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+      {
+        f.write(payload.data(), (qint64)payload.size());
+        f.close();
+      }
+    }
+    catch (...)
+    {
+    }
+  }
+
+  bool readLatestScanManifest(const QDir& dir, std::vector<std::wstring>& outPaths, qint64& outManifestMtimeMs)
+  {
+    outPaths.clear();
+    outManifestMtimeMs = 0;
+
+    QString manifestPath = dir.filePath("latest_scan.json");
+    QFileInfo manifestInfo(manifestPath);
+    if (!manifestInfo.exists() || !manifestInfo.isFile())
+    {
+      return false;
+    }
+
+    QFile f(manifestPath);
+    if (!f.open(QIODevice::ReadOnly))
+    {
+      return false;
+    }
+    QByteArray raw = f.read(1024 * 1024);
+    f.close();
+
+    qint64 maxMtime = manifestInfo.lastModified().toMSecsSinceEpoch();
+    try
+    {
+      nlohmann::json meta = nlohmann::json::parse(raw.constData(), raw.constData() + raw.size());
+      if (!meta.is_object() || !meta.contains("files") || !meta["files"].is_array())
+      {
+        return false;
+      }
+      const nlohmann::json& arr = meta["files"];
+      for (size_t i = 0; i < arr.size(); ++i)
+      {
+        if (!arr[i].is_string())
+        {
+          continue;
+        }
+        QString relName = QFileInfo(QString::fromUtf8(arr[i].get<std::string>().c_str())).fileName();
+        if (relName.isEmpty())
+        {
+          continue;
+        }
+        QFileInfo fi(dir.filePath(relName));
+        if (fi.exists() && fi.isFile() && isSupportedScanExtension(fi.suffix()))
+        {
+          outPaths.push_back(QDir::toNativeSeparators(fi.absoluteFilePath()).toStdWString());
+          qint64 fm = fi.lastModified().toMSecsSinceEpoch();
+          if (fm > maxMtime) maxMtime = fm;
+        }
+      }
+    }
+    catch (...)
+    {
+      outPaths.clear();
+      return false;
+    }
+
+    outManifestMtimeMs = maxMtime;
+    return !outPaths.empty();
   }
 
 #ifdef _WIN32
@@ -787,15 +884,23 @@ void MainForm::InitEsclControls()
     saveModeIdx = SAVE_MODE_SINGLE;
   }
   ui->pComboBox_SaveMode->setCurrentIndex(saveModeIdx);
+  ui->pCheckBox_AutoLoadLatest->setChecked(m_esclSettings.autoLoadLatest);
+  ui->pCheckBox_AutoSaveScans->setChecked(m_esclSettings.autoSaveScans);
   UpdateSaveFolderUi();
 
   if (m_pUI && m_pUI->m_bSetup)
   {
     ui->pGroupBox_Escl->setEnabled(false);
     ui->pGroupBox_Save->setEnabled(false);
+    ui->pPushButton_LoadLatest->setEnabled(false);
   }
 
   m_bEsclInitializing = false;
+
+  if (m_esclSettings.autoLoadLatest && m_files.empty() && !(m_pUI && m_pUI->m_bSetup))
+  {
+    LoadLatestFromSaveFolder(true);
+  }
 }
 
 void MainForm::UpdateSaveFolderUi()
@@ -907,6 +1012,7 @@ void MainForm::SetEsclScanningUiState(bool scanning)
   bool enabled = !scanning;
 
   ui->pPushButton_AddFiles->setEnabled(enabled);
+  ui->pPushButton_LoadLatest->setEnabled(enabled && !(m_pUI && m_pUI->m_bSetup));
   ui->pListWidget_Files->setEnabled(enabled);
   ui->pComboBox_EsclUrl->setEnabled(enabled);
   ui->pComboBox_EsclSource->setEnabled(enabled);
@@ -1002,6 +1108,11 @@ void MainForm::HandleEsclScanFinished(const EsclScanResult& result)
     QMessageBox::warning(this, "Virtual Scanner", "The scanned image could not be loaded.");
     BringDialogToFront();
     return;
+  }
+
+  if (ui->pCheckBox_AutoSaveScans->isChecked() && !m_esclSettings.saveFolder.empty())
+  {
+    SaveQueuedScans(true);
   }
 
   if (ui->pCheckBox_EsclAutoSend->isChecked())
@@ -1104,6 +1215,16 @@ void MainForm::on_pPushButton_AddFiles_clicked(bool _bChecked)
 {
   (void)_bChecked;
   OpenNativeMultiFilePicker();
+}
+
+void MainForm::on_pPushButton_LoadLatest_clicked(bool _bChecked)
+{
+  (void)_bChecked;
+  if (m_bEsclScanning)
+  {
+    return;
+  }
+  LoadLatestFromSaveFolder(false);
 }
 
 void MainForm::on_pPushButton_MoveUp_clicked(bool _bChecked)
@@ -1233,28 +1354,159 @@ void MainForm::on_pComboBox_SaveMode_currentIndexChanged(int _nIndex)
   CEsclClient::saveSettings(m_esclSettings);
 }
 
+void MainForm::on_pCheckBox_AutoLoadLatest_toggled(bool _bChecked)
+{
+  if (m_bEsclInitializing)
+  {
+    return;
+  }
+  m_esclSettings.autoLoadLatest = _bChecked;
+  CEsclClient::saveSettings(m_esclSettings);
+}
+
+void MainForm::on_pCheckBox_AutoSaveScans_toggled(bool _bChecked)
+{
+  if (m_bEsclInitializing)
+  {
+    return;
+  }
+  m_esclSettings.autoSaveScans = _bChecked;
+  CEsclClient::saveSettings(m_esclSettings);
+}
+
+bool MainForm::LoadLatestFromSaveFolder(bool silent)
+{
+  QString folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  if (folder.isEmpty())
+  {
+    if (silent)
+    {
+      return false;
+    }
+    if (!PickSaveFolder())
+    {
+      return false;
+    }
+    folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
+  }
+
+  QDir dir(folder);
+  if (!dir.exists())
+  {
+    if (!silent)
+    {
+      QMessageBox::warning(this, "Virtual Scanner",
+                           QString("Save folder does not exist:\n%1").arg(folder));
+    }
+    return false;
+  }
+
+  // Find newest supported scan file in folder by modification time
+  QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
+  QString newestFilePath;
+  qint64 newestMtimeMs = 0;
+  for (int i = 0; i < entries.size(); ++i)
+  {
+    const QFileInfo& fi = entries[i];
+    if (!isSupportedScanExtension(fi.suffix()))
+    {
+      continue;
+    }
+    newestFilePath = QDir::toNativeSeparators(fi.absoluteFilePath());
+    newestMtimeMs = fi.lastModified().toMSecsSinceEpoch();
+    break;
+  }
+
+  std::vector<std::wstring> manifestPaths;
+  qint64 manifestMtimeMs = 0;
+  bool hasManifest = readLatestScanManifest(dir, manifestPaths, manifestMtimeMs);
+
+  std::vector<std::wstring> targetPaths;
+  if (hasManifest && (newestFilePath.isEmpty() || newestMtimeMs <= manifestMtimeMs + 2000))
+  {
+    targetPaths = manifestPaths;
+  }
+  else if (!newestFilePath.isEmpty())
+  {
+    targetPaths.push_back(newestFilePath.toStdWString());
+  }
+
+  if (targetPaths.empty())
+  {
+    if (!silent)
+    {
+      QMessageBox::information(this, "Virtual Scanner",
+                               QString("No PDF or image scans found in:\n%1").arg(folder));
+    }
+    return false;
+  }
+
+  std::vector<SelectedFileEntry> loaded;
+  QStringList loadedNames;
+  for (size_t i = 0; i < targetPaths.size(); ++i)
+  {
+    bool isPdf = false;
+    bool isMultiTiff = false;
+    int pageCount = CScanner_FreeImage::getFilePageCount(targetPaths[i], isPdf, isMultiTiff);
+    if (pageCount <= 0)
+    {
+      continue;
+    }
+    SelectedFileEntry entry;
+    entry.filePath    = targetPaths[i];
+    entry.pageCount   = pageCount;
+    entry.isPdf       = isPdf;
+    entry.isMultiTiff = isMultiTiff;
+    loaded.push_back(entry);
+    loadedNames << baseFileName(targetPaths[i]);
+  }
+
+  if (loaded.empty())
+  {
+    if (!silent)
+    {
+      QMessageBox::warning(this, "Virtual Scanner", "Could not open the latest file(s) from the save folder.");
+    }
+    return false;
+  }
+
+  m_files = loaded;
+  RefreshFileList();
+  ui->pLabel_QueueSummary->setText(
+    QString("Loaded latest (%1): %2").arg((int)loaded.size()).arg(loadedNames.join(", ")));
+  return true;
+}
+
 void MainForm::on_pPushButton_SaveFiles_clicked(bool _bChecked)
 {
   (void)_bChecked;
+  SaveQueuedScans(false);
+}
+
+bool MainForm::SaveQueuedScans(bool silent)
+{
   if (m_bEsclScanning)
   {
-    return;
+    return false;
   }
 
   std::vector<ScanPageItem> queuedPages;
   QString err;
   if (!BuildQueuedPages(queuedPages, err))
   {
-    QMessageBox::warning(this, "Virtual Scanner", err);
-    return;
+    if (!silent)
+    {
+      QMessageBox::warning(this, "Virtual Scanner", err);
+    }
+    return false;
   }
 
   QString folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
   if (folder.isEmpty())
   {
-    if (!PickSaveFolder())
+    if (silent || !PickSaveFolder())
     {
-      return;
+      return false;
     }
     folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
   }
@@ -1262,11 +1514,15 @@ void MainForm::on_pPushButton_SaveFiles_clicked(bool _bChecked)
   QDir outDir(folder);
   if (!outDir.exists() && !outDir.mkpath("."))
   {
+    if (silent)
+    {
+      return false;
+    }
     QMessageBox::warning(this, "Virtual Scanner",
                          QString("Could not access or create save folder:\n%1").arg(folder));
     if (!PickSaveFolder())
     {
-      return;
+      return false;
     }
     folder = QString::fromUtf8(m_esclSettings.saveFolder.c_str()).trimmed();
     outDir = QDir(folder);
@@ -1274,7 +1530,7 @@ void MainForm::on_pPushButton_SaveFiles_clicked(bool _bChecked)
     {
       QMessageBox::warning(this, "Virtual Scanner",
                            QString("Could not access or create save folder:\n%1").arg(folder));
-      return;
+      return false;
     }
   }
 
@@ -1424,13 +1680,18 @@ void MainForm::on_pPushButton_SaveFiles_clicked(bool _bChecked)
 
   if (!saveError.isEmpty())
   {
-    QMessageBox::warning(this, "Virtual Scanner", saveError);
-    BringDialogToFront();
-    return;
+    if (!silent)
+    {
+      QMessageBox::warning(this, "Virtual Scanner", saveError);
+      BringDialogToFront();
+    }
+    return false;
   }
 
+  writeLatestScanManifest(outDir, savedNames);
   ui->pLabel_QueueSummary->setText(
     QString("Saved %1 to %2").arg(savedNames.join(", "), folder));
+  return true;
 }
 
 void MainForm::on_pPushButton_Scan_clicked(bool _bChecked)

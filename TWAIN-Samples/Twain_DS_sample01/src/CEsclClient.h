@@ -51,6 +51,8 @@ struct EsclUserSettings
   std::string saveFolder;
   int         saveFormat;
   int         saveMode;
+  bool        autoLoadLatest;
+  bool        autoSaveScans;
 
   EsclUserSettings()
     : lastSource(ESCL_SOURCE_PLATEN)
@@ -58,6 +60,8 @@ struct EsclUserSettings
     , autoSend(true)
     , saveFormat(SAVE_FMT_JPG)
     , saveMode(SAVE_MODE_SINGLE)
+    , autoLoadLatest(true)
+    , autoSaveScans(false)
   {
   }
 };

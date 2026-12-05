@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>540</width>
-    <height>650</height>
+    <height>680</height>
    </rect>
   </property>
   <property name="contextMenuPolicy">
@@ -46,6 +46,16 @@
          <widget class="QPushButton" name="pPushButton_AddFiles">
           <property name="text">
            <string>Add Files...</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pPushButton_LoadLatest">
+          <property name="toolTip">
+           <string>Load the latest saved scan(s) from the remembered folder</string>
+          </property>
+          <property name="text">
+           <string>Load Latest</string>
           </property>
          </widget>
         </item>
@@ -413,6 +423,49 @@
            <string>Save Scan</string>
           </property>
          </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="horizontalLayout_SaveSync">
+        <item>
+         <widget class="QCheckBox" name="pCheckBox_AutoLoadLatest">
+          <property name="toolTip">
+           <string>Automatically load the latest scan(s) from the remembered folder when this dialog opens</string>
+          </property>
+          <property name="text">
+           <string>Auto-load latest on open</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="pCheckBox_AutoSaveScans">
+          <property name="toolTip">
+           <string>Automatically save network eSCL scans into the remembered folder</string>
+          </property>
+          <property name="text">
+           <string>Auto-save network scans</string>
+          </property>
+          <property name="checked">
+           <bool>false</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="horizontalSpacer_SaveSync">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
         </item>
        </layout>
       </item>
